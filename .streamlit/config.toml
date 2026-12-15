@@ -16,6 +16,12 @@ enableWebsocketCompression = true
 # Base path for the app
 baseUrlPath = ""
 
+# Don't watch source files for changes. Streamlit Cloud caps inotify
+# instances per container, and watching every package folder exhausts it
+# ("OSError: [Errno 24] inotify instance limit reached"). Code changes still
+# deploy: Cloud restarts the app on every push.
+fileWatcherType = "none"
+
 [browser]
 # Server address to display in browser
 serverAddress = "localhost"

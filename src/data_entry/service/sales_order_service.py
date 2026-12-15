@@ -39,38 +39,40 @@ class SalesOrderService:
         self.pa_client_secret = pa_client_secret
         self.pa_tenant_id = pa_tenant_id
 
+    @staticmethod
+    def _max_job_card_number(values: pd.Series, prefix: str):
+        """Highest numeric suffix among job card numbers with this prefix, or None."""
+        values = values.astype(str).str.strip()
+        matching = values[values.str.startswith(prefix, na=False)]
+        if matching.empty:
+            return None
+        numbers = pd.to_numeric(matching.str.split('-').str.get(1), errors='coerce').dropna()
+        return None if numbers.empty else int(numbers.max())
+
     def generate_sequential_job_card_number(self, material_type: str) -> str:
-        """Generates the next sequential Job Card number based on the material type prefix."""
+        """Generates the next sequential Job Card number based on the material type prefix.
+
+        Looks at both 'Sales Order' and 'Sales Order-JC'. A save writes the
+        two sheets one after the other, so a number can exist in only one of
+        them if a save fails halfway; reading both keeps that number from
+        being handed out a second time.
+        """
         prefix = self._get_prefix_from_material_type(material_type)
         # Define a default starting number if no previous numbers are found.
         start_number = 1
 
         try:
-            df = self.google_service.get_worksheet_data(self.spreadsheet_id, "Sales Order", header_row=1)
-            
-            # Handle empty or invalid DataFrame
-            if df.empty or 'Job Card' not in df.columns:
+            found = []
+            for sheet, column in (("Sales Order", "Job Card"), ("Sales Order-JC", "job_card_number")):
+                df = self.google_service.get_worksheet_data(self.spreadsheet_id, sheet, header_row=1)
+                if not df.empty and column in df.columns:
+                    n = self._max_job_card_number(df[column], prefix)
+                    if n is not None:
+                        found.append(n)
+
+            if not found:
                 return f"{prefix}{start_number}"
-            
-            # Ensure the column is of string type to use .str accessor
-            df['Job Card'] = df['Job Card'].astype(str)
-
-            # Filter job card numbers for the given prefix
-            jc_series = df['Job Card'][df['Job Card'].str.startswith(prefix, na=False)]
-
-            if jc_series.empty:
-                return f"{prefix}{start_number}"
-
-            # Extract numbers, coerce errors to NaN, then find max.
-            numeric_parts = pd.to_numeric(jc_series.str.split('-').str.get(1), errors='coerce')
-            
-            # If all are NaN after coercion (e.g., "RM-ABC"), max() would be NaN.
-            if numeric_parts.isnull().all():
-                return f"{prefix}{start_number}"
-
-            max_num = numeric_parts.max()
-            next_num = int(max_num) + 1
-            return f"{prefix}{next_num}"
+            return f"{prefix}{max(found) + 1}"
         except Exception as e:
             logger.error(f"Error generating job card number: {str(e)}")
             # Fallback to a timestamp-based format to ensure uniqueness and avoid errors.
@@ -205,7 +207,12 @@ class SalesOrderService:
 
             if not success_so:
                 logger.error(f"Failed to save design details for SO {request.job_card_number}.")
-                return False
+                if self._sales_order_rows_exist(request.job_card_number):
+                    # The insert landed and only its response was lost.
+                    logger.warning(f"Design rows for {request.job_card_number} are present in 'Sales Order' despite the error; continuing.")
+                else:
+                    self._roll_back_job_card_row(request.job_card_number)
+                    return False
 
             # Conditionally create Raw Material Used entries
             if request.assigned_coils:
@@ -225,6 +232,37 @@ class SalesOrderService:
         except Exception as e:
             logger.error(f"Error saving sales order: {str(e)}")
             return False
+
+    def _sales_order_rows_exist(self, job_card_number: str) -> bool:
+        """True if 'Sales Order' already has rows for this job card. False if not, or if it can't be read."""
+        try:
+            worksheet = self.google_service.client.open_by_key(self.spreadsheet_id).worksheet("Sales Order")
+            return bool(worksheet.findall(job_card_number, in_column=1))
+        except Exception as e:
+            logger.error(f"Could not check 'Sales Order' for {job_card_number}: {e}")
+            return False
+
+    def _roll_back_job_card_row(self, job_card_number: str) -> None:
+        """Removes the 'Sales Order-JC' row of a save whose design rows were not written.
+
+        Without this the order is half saved: it shows in 'Sales Order-JC'
+        (and in the pending lists built from it) but not in 'Sales Order'.
+        """
+        try:
+            removed = self.google_service.delete_rows_by_key(
+                self.spreadsheet_id, "Sales Order-JC",
+                key_value=job_card_number, key_column_index=4,
+            )
+        except Exception as e:
+            removed = False
+            logger.error(f"Rollback of {job_card_number} in 'Sales Order-JC' raised: {e}")
+        if removed:
+            logger.info(f"Rolled back {job_card_number} from 'Sales Order-JC' after the 'Sales Order' write failed.")
+        else:
+            logger.error(
+                f"{job_card_number} is in 'Sales Order-JC' but not in 'Sales Order'. "
+                f"Open it in Update Sales Order and save to write its design rows."
+            )
 
     def save_full_coil_sale(self, request: FullCoilSaleRequest) -> bool:
         """Saves a new Full Coil Sale entry to the 'Sales Order' sheet."""
