@@ -273,6 +273,78 @@ class PDFService:
         # Reset line width to default
         pdf.set_line_width(0.2)
 
+    @staticmethod
+    def _wrap_text(pdf: FPDF, text: str, width: float) -> List[str]:
+        """Splits text into lines that fit `width` at the current font.
+
+        Breaks after '/', ',' or a space, so a list of PO numbers like
+        '13529/13530/13545' wraps between numbers. A piece longer than a whole
+        line is split by character.
+        """
+        text = str(text)
+        pieces, current = [], ""
+        for ch in text:
+            current += ch
+            if ch in "/, ":
+                pieces.append(current)
+                current = ""
+        if current:
+            pieces.append(current)
+
+        lines, line = [], ""
+        for piece in pieces:
+            if pdf.get_string_width(line + piece) <= width:
+                line += piece
+                continue
+            if line:
+                lines.append(line.rstrip())
+                line = ""
+            while pdf.get_string_width(piece) > width:
+                cut = len(piece)
+                while cut > 1 and pdf.get_string_width(piece[:cut]) > width:
+                    cut -= 1
+                lines.append(piece[:cut])
+                piece = piece[cut:]
+            line = piece.lstrip()
+        if line or not lines:
+            lines.append(line.rstrip())
+        return lines
+
+    def _draw_wrapped_row(self, pdf: FPDF, cells: List[tuple], line_height: float, min_height: float):
+        """Draws one table row whose cells wrap instead of overflowing.
+
+        Each cell is (width, text, font_style, font_size, border). Width 0
+        means "to the right margin", as with FPDF.cell. Every cell gets the
+        height of the tallest one, so borders stay aligned; text is centred
+        vertically. Leaves the cursor at the start of the next row.
+        """
+        x0, y0 = pdf.get_x(), pdf.get_y()
+        widths, wrapped = [], []
+        x = x0
+        for width, text, style, size, _ in cells:
+            w = width or (pdf.w - pdf.r_margin - x)
+            pdf.set_font("Helvetica", style, size)
+            widths.append(w)
+            wrapped.append(self._wrap_text(pdf, text, w - 2 * pdf.c_margin))
+            x += w
+        row_height = max(min_height, max(len(lines) for lines in wrapped) * line_height)
+
+        x = x0
+        for (width, text, style, size, border), w, lines in zip(cells, widths, wrapped):
+            pdf.set_xy(x, y0)
+            pdf.cell(w, row_height, "", border=border)
+            pdf.set_font("Helvetica", style, size)
+            if len(lines) == 1:
+                pdf.set_xy(x, y0)
+                pdf.cell(w, row_height, lines[0], align='L')
+            else:
+                top = y0 + (row_height - len(lines) * line_height) / 2
+                for i, line in enumerate(lines):
+                    pdf.set_xy(x, top + i * line_height)
+                    pdf.cell(w, line_height, line, align='L')
+            x += w
+        pdf.set_xy(pdf.l_margin, y0 + row_height)
+
     def _draw_items_table_header(self, pdf: FPDF, job_card_data: dict):
         pdf.set_font("Helvetica", 'B', 10)
         pdf.set_fill_color(230, 230, 230)
@@ -347,16 +419,13 @@ class PDFService:
         formatted_delivery_date = pd.to_datetime(delivery_date_obj, dayfirst=True).strftime('%d/%m/%Y') if pd.notna(delivery_date_obj) else 'N/A'
         pdf.cell(value_width, 8, formatted_delivery_date, border='RTB', align='L', ln=True)
 
-        # Row 4
-        pdf.set_font("Helvetica", '', key_font_size)
-        pdf.cell(key_width, 8, "PO No:", border='LTB', align='L')
-        pdf.set_font("Helvetica", 'B', value_font_size)
-        pdf.cell(value_width, 8, str(job_card_data.get('po_no', 'N/A')), border='RTB', align='L')
-
-        pdf.set_font("Helvetica", '', key_font_size)
-        pdf.cell(key_width, 8, "Job No:", border='LTB', align='L')
-        pdf.set_font("Helvetica", 'B', value_font_size)
-        pdf.cell(value_width, 8, str(party_job_no), border='RTB', align='L', ln=True)
+        # Row 4: a job card can carry several PO numbers, so these values wrap.
+        self._draw_wrapped_row(pdf, [
+            (key_width, "PO No:", '', key_font_size, 'LTB'),
+            (value_width, str(job_card_data.get('po_no', 'N/A')), 'B', value_font_size, 'RTB'),
+            (key_width, "Job No:", '', key_font_size, 'LTB'),
+            (value_width, str(party_job_no), 'B', value_font_size, 'RTB'),
+        ], line_height=6, min_height=8)
         pdf.ln(10)
 
         # Items Table
@@ -804,27 +873,21 @@ class PDFService:
         pdf.set_font("Helvetica", '', 12)
         pdf.cell(0, line_height, f": {party_name}", border=1, ln=True)
 
-        # Line 2: PO No and PO Date
-        pdf.set_font("Helvetica", 'B', 12)
-        pdf.cell(20, line_height, "PO No", border='L,B')
-        pdf.set_font("Helvetica", '', 12)
-        pdf.cell(75, line_height, f": {po_no}", border='B,R')
-        
-        pdf.set_font("Helvetica", 'B', 12)
-        pdf.cell(25, line_height, "PO Date", border='B')
-        pdf.set_font("Helvetica", '', 12)
-        pdf.cell(0, line_height, f": {po_date_display}", border='B,R', ln=True)
+        # Line 2: PO No and PO Date (several PO numbers wrap instead of overflowing)
+        self._draw_wrapped_row(pdf, [
+            (20, "PO No", 'B', 12, 'L,B'),
+            (75, f": {po_no}", '', 12, 'B,R'),
+            (25, "PO Date", 'B', 12, 'B'),
+            (0, f": {po_date_display}", '', 12, 'B,R'),
+        ], line_height=6, min_height=line_height)
 
         # Line 3: Card No and Job No
-        pdf.set_font("Helvetica", 'B', 12)
-        pdf.cell(20, line_height, "Card No", border='L,B')
-        pdf.set_font("Helvetica", '', 12)
-        pdf.cell(75, line_height, f": {card_no}", border='B,R')
-        
-        pdf.set_font("Helvetica", 'B', 12)
-        pdf.cell(25, line_height, "Job No", border='B')
-        pdf.set_font("Helvetica", '', 12)
-        pdf.cell(0, line_height, f": {job_no}", border='B,R', ln=True)
+        self._draw_wrapped_row(pdf, [
+            (20, "Card No", 'B', 12, 'L,B'),
+            (75, f": {card_no}", '', 12, 'B,R'),
+            (25, "Job No", 'B', 12, 'B'),
+            (0, f": {job_no}", '', 12, 'B,R'),
+        ], line_height=6, min_height=line_height)
 
         # Line 4: Rate and Thk
         pdf.set_font("Helvetica", 'B', 12)

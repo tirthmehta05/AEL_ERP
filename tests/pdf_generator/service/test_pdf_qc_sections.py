@@ -31,6 +31,8 @@ def _pdf(y=100):
     pdf.get_y.return_value = y
     pdf.get_x.return_value = 10
     pdf.h, pdf.w, pdf.b_margin, pdf.l_margin, pdf.r_margin, pdf.t_margin = 297, 210, 20, 10, 10, 10
+    pdf.c_margin = 1
+    pdf.get_string_width.side_effect = lambda text: 2.0 * len(str(text))
     pdf.output.return_value = b"%PDF"
     return pdf
 

@@ -19,6 +19,18 @@ def pdf_service():
         service = PDFService(sales_order_service=mock_so_service)
         return service
 
+def _pdf_mock():
+    """A mock FPDF with the numbers the layout code measures with (text width, margins, cursor)."""
+    pdf = MagicMock()
+    pdf.get_string_width.side_effect = lambda text: 2.0 * len(str(text))
+    pdf.get_x.return_value = 10.0
+    pdf.get_y.return_value = 50.0
+    pdf.w, pdf.h = 210.0, 297.0
+    pdf.l_margin = pdf.r_margin = pdf.t_margin = pdf.b_margin = 10.0
+    pdf.c_margin = 1.0
+    return pdf
+
+
 def test_delivery_challan_shows_sets_in_description(pdf_service):
     """Verify that Delivery Challan PDF appends '(X sets)' to description when sets are present."""
     # Mock Data
@@ -54,7 +66,7 @@ def test_delivery_challan_shows_sets_in_description(pdf_service):
         'receipts': pd.DataFrame()
     }
     
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     # Configure mock dimensions for comparisons
     mock_pdf.get_y.return_value = 50.0
     mock_pdf.h = 297.0
@@ -93,7 +105,7 @@ def test_delivery_challan_summary_sets_display(pdf_service):
         'grand_total_weight': 0, 'receipts': pd.DataFrame()
     }
     
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     mock_pdf.get_y.return_value = 50.0
     mock_pdf.h = 297.0
     mock_pdf.w = 210.0
@@ -156,7 +168,7 @@ def test_weight_receipt_shows_itemized_sets(pdf_service):
         ])
     }
     
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     # Mock the internal logic of _draw_weight_receipt as called by public method? 
     # Or test _draw_weight_receipt distinct? It's "private" but testable.
     
@@ -212,7 +224,7 @@ def test_weight_receipt_header_shows_thickness_from_receipt(pdf_service):
         {'width': 100, 'length': 200, 'thk': 0.35, 'actual_weight': 10.0},
         {'width': 120, 'length': 200, 'thk': 0.35, 'actual_weight': 12.0},
     ]
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     pdf_service._draw_weight_receipt(mock_pdf, _receipt(designs), jc_thickness="0.27 mm")
 
     texts = _cell_texts(mock_pdf)
@@ -225,7 +237,7 @@ def test_weight_receipt_header_lists_distinct_thicknesses(pdf_service):
         {'width': 100, 'length': 200, 'thk': 0.27, 'actual_weight': 10.0},
         {'width': 120, 'length': 200, 'thk': 0.35, 'actual_weight': 12.0},
     ]
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     pdf_service._draw_weight_receipt(mock_pdf, _receipt(designs))
 
     assert ": 0.27, 0.35 mm" in _cell_texts(mock_pdf)
@@ -235,11 +247,11 @@ def test_weight_receipt_thickness_falls_back_for_legacy_receipts(pdf_service):
     """Receipts saved before thk was stored use the JC thickness, else N/A."""
     legacy_designs = [{'width': 100, 'length': 200, 'actual_weight': 10.0}]
 
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     pdf_service._draw_weight_receipt(mock_pdf, _receipt(legacy_designs), jc_thickness="0.23 mm")
     assert ": 0.23 mm" in _cell_texts(mock_pdf)
 
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     pdf_service._draw_weight_receipt(mock_pdf, _receipt(legacy_designs))
     assert ": N/A" in _cell_texts(mock_pdf)
 
@@ -253,7 +265,7 @@ def test_generate_weight_receipt_pdf_uses_jc_designs_for_thickness(pdf_service):
     ]
     pdf_service.weight_receipt_service.get_job_card_material_type_map.return_value = {}
 
-    mock_pdf = MagicMock()
+    mock_pdf = _pdf_mock()
     mock_pdf.output.return_value = b"%PDF"
     with patch('src.pdf_generator.service.pdf_service.FPDF', return_value=mock_pdf):
         pdf_service.generate_weight_receipt_pdf([_receipt([{'width': 100, 'length': 200, 'actual_weight': 10.0}])])
