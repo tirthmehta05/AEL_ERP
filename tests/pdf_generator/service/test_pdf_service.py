@@ -83,3 +83,55 @@ def test_generate_slitting_plan_pdf_structure(mock_fpdf, pdf_service):
     mock_pdf_instance.cell.assert_any_call(60, 8, 'C1', border=1)
     # Check a slit detail cell
     mock_pdf_instance.cell.assert_any_call(40, 8, '100.0', border=1, align='C')
+
+
+def _real_fpdf_class():
+    """The real FPDF class; tests/conftest.py puts a MagicMock in sys.modules['fpdf']."""
+    import importlib
+    import sys
+    mocked = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "fpdf" or name.startswith("fpdf.")}
+    try:
+        return importlib.import_module("fpdf").FPDF
+    finally:
+        for name in [n for n in sys.modules if n == "fpdf" or n.startswith("fpdf.")]:
+            del sys.modules[name]
+        sys.modules.update(mocked)
+
+
+def _pdf_with_font(size=12):
+    pdf = _real_fpdf_class()()
+    pdf.add_page()
+    pdf.set_font("Helvetica", 'B', size)
+    return pdf
+
+
+def test_wrap_text_breaks_po_list_between_numbers():
+    pdf = _pdf_with_font()
+    po = "13529/13530/13545/13547/13548/13527/13528/13546"
+    lines = PDFService._wrap_text(pdf, po, 50)
+    assert len(lines) > 1
+    assert "".join(lines) == po
+    assert all(pdf.get_string_width(line) <= 50 for line in lines)
+    assert all(line.endswith("/") for line in lines[:-1])  # never splits a PO number
+
+
+def test_wrap_text_short_value_stays_on_one_line():
+    assert PDFService._wrap_text(_pdf_with_font(), "PO-123", 50) == ["PO-123"]
+
+
+def test_wrap_text_splits_overlong_piece_by_character():
+    pdf = _pdf_with_font()
+    lines = PDFService._wrap_text(pdf, "1" * 60, 30)
+    assert "".join(lines) == "1" * 60
+    assert all(pdf.get_string_width(line) <= 30 for line in lines)
+
+
+def test_wrapped_row_grows_to_fit_and_ends_on_next_row(pdf_service):
+    pdf = _pdf_with_font()
+    y0 = pdf.get_y()
+    pdf_service._draw_wrapped_row(pdf, [
+        (40, "PO No:", '', 10, 'LTB'),
+        (55, "13529/13530/13545/13547/13548/13527/13528/13546", 'B', 12, 'RTB'),
+    ], line_height=6, min_height=8)
+    assert pdf.get_y() - y0 == pytest.approx(12)  # two lines of 6
+    assert pdf.get_x() == pdf.l_margin
