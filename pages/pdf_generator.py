@@ -2,7 +2,7 @@ import json
 import streamlit as st
 import pandas as pd
 from pages.shared.utils import get_services
-from src.services import AppServices
+from src.services import AppServices, SalesOrderService
 from src.quality.fg_qc import qc_signed_by_line, qc_status_label
 from datetime import datetime, timedelta
 
@@ -175,6 +175,14 @@ def render_delivery_challan_tab(services: AppServices):
             if st.button("Generate Delivery Challan", key="generate_delivery_challan_pdf"):
                 
                 # --- Data Transformation Logic ---
+                def _receipt_party_job_no(receipt_row):
+                    """The order's Party Job No. / Drawing No., carried in the receipt's designs."""
+                    try:
+                        designs = json.loads(receipt_row.get('DesignDetailsWithWeightsJSON') or '[]')
+                    except (TypeError, ValueError):
+                        return ''
+                    return SalesOrderService.order_party_job_no({}, designs if isinstance(designs, list) else []) or ''
+
                 def _prepare_challan_data(receipts_df):
                     items = []
                     grand_total_weight = 0
@@ -259,6 +267,7 @@ def render_delivery_challan_tab(services: AppServices):
                             items.append({
                                 "job_no": receipt_row.get('JobCardNumber', ''),
                                 "po_no": receipt_row.get('PONumber', ''),
+                                "party_job_no": _receipt_party_job_no(receipt_row),
                                 "line_items": line_items,
                                 "summary": {
                                     "material": receipt_row.get('Material', ''),

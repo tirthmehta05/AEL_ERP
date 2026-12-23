@@ -221,9 +221,9 @@ def render_header_fields(dropdown_data):
     col1, col2, col3 = st.columns(3)
     with col1:
         st.date_input("Order Date", key="so_order_date")
-        st.text_input("PO No. (Optional)", key="so_po_no")
+        st.text_input("PO No. / Project No. (Optional)", key="so_po_no")
         st.selectbox("Party Name", options=dropdown_data.all_party_names, index=None, placeholder="Select a Party", key="so_party_name", accept_new_options=True)
-        st.text_input("Party Job No. (Optional)", key="so_party_job_no")
+        st.text_input("Party Job No. / Drawing No. (Optional)", key="so_party_job_no")
     with col2:
         st.date_input("Delivery Date", key="so_delivery_date")
         st.number_input("Rate (per Kg)", min_value=0.0, step=0.01, format="%.2f", key="so_rate_per_kg")
@@ -434,7 +434,7 @@ def render_designs_table():
 
         edited_df = st.data_editor(df, num_rows="dynamic", key="designs_editor", use_container_width=True,
             column_config={
-                "party_job_no": "Party Job No", "width": "Width (mm)", "length": "Length (mm)",
+                "party_job_no": "Party Job No. / Drawing No.", "width": "Width (mm)", "length": "Length (mm)",
                 "mm_stack": "Stack (mm)", "weight": "Weight (kg)", "sets": "Sets", "type": "Type",
                 "thk": "Thickness (mm)", "grade": "Grade", "hole": "Hole", "pcs": "Pieces", "is_loose": "Loose"
             })
@@ -535,6 +535,7 @@ def handle_final_submission(service: SalesOrderService):
         request_data = {
             "order_date": st.session_state.so_order_date,
             "po_no": st.session_state.so_po_no,
+            "party_job_no": st.session_state.so_party_job_no or None,
             "party_name": st.session_state.so_party_name,
             "delivery_date": st.session_state.so_delivery_date,
             "job_card_number": st.session_state.so_job_card_number,
@@ -596,7 +597,7 @@ def render_full_coil_sale_form(service: SalesOrderService, dropdown_data):
         else:
             st.text_input("Job Card", key="fcs_job_card")
         
-        st.text_input("PO No. (Optional)", key="fcs_po_no")
+        st.text_input("PO No. / Project No. (Optional)", key="fcs_po_no")
 
     with col2:
         st.selectbox("Width (mm)", options=rm_inward_dropdowns.widths, index=None, placeholder="Select or type a Width", key="fcs_width", accept_new_options=True)
@@ -751,11 +752,14 @@ def render_update_sales_order(service: SalesOrderService, dropdown_data):
     # --- Step 3: Display Order Header (Read-Only) ---
     st.markdown("---")
     st.markdown("<h6>Order Details (Read-Only)</h6>", unsafe_allow_html=True)
-    hcol1, hcol2, hcol3, hcol4 = st.columns(4)
+    hcol1, hcol2, hcol3, hcol4, hcol5 = st.columns(5)
     hcol1.text_input("Job Card", value=selected_jc_key, disabled=True, key="upd_disp_jc")
     hcol2.text_input("Order Date", value=str(selected_jc.get('order_date', '')), disabled=True, key="upd_disp_date")
-    hcol3.text_input("PO No.", value=str(selected_jc.get('po_no', '')), disabled=True, key="upd_disp_po")
-    hcol4.text_input("Rate/Kg", value=str(selected_jc.get('rate_per_kg', '')), disabled=True, key="upd_disp_rate")
+    hcol3.text_input("PO No. / Project No.", value=str(selected_jc.get('po_no', '')), disabled=True, key="upd_disp_po")
+    hcol4.text_input("Party Job No. / Drawing No.",
+                     value=SalesOrderService.order_party_job_no(selected_jc, st.session_state.upd_designs) or "",
+                     disabled=True, key="upd_disp_party_job_no")
+    hcol5.text_input("Rate/Kg", value=str(selected_jc.get('rate_per_kg', '')), disabled=True, key="upd_disp_rate")
 
     # --- Step 4: Editable Designs Table ---
     st.markdown("---")
@@ -779,7 +783,7 @@ def render_update_sales_order(service: SalesOrderService, dropdown_data):
             "remark": st.column_config.TextColumn("Remark"),
             "pcs": st.column_config.NumberColumn("Pieces", disabled=True),
             "type": st.column_config.TextColumn("Type", disabled=True),
-            "party_job_no": st.column_config.TextColumn("Party Job No", disabled=True),
+            "party_job_no": st.column_config.TextColumn("Party Job No. / Drawing No.", disabled=True),
             "grade": st.column_config.TextColumn("Grade", disabled=True),
             "coating": st.column_config.TextColumn("Coating", disabled=True),
             "fm_name": st.column_config.TextColumn("FM Name", disabled=True),

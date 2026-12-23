@@ -274,18 +274,27 @@ class PDFService:
         pdf.set_line_width(0.2)
 
     @staticmethod
+    def _blank_if_missing(value) -> str:
+        """'' for a missing or NaN sheet value, so a PDF never prints 'nan' or 'None'."""
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return ''
+        text = str(value).strip()
+        return '' if text.lower() in ('nan', 'none', 'n/a') else text
+
+    @staticmethod
     def _wrap_text(pdf: FPDF, text: str, width: float) -> List[str]:
         """Splits text into lines that fit `width` at the current font.
 
-        Breaks after '/', ',' or a space, so a list of PO numbers like
-        '13529/13530/13545' wraps between numbers. A piece longer than a whole
-        line is split by character.
+        Breaks after '/', ',', '-' or a space, so a list of PO numbers like
+        '13529/13530/13545' wraps between numbers and a drawing number like
+        '4654-0000-00-05' between its parts. A piece longer than a whole line is
+        split by character.
         """
         text = str(text)
         pieces, current = [], ""
         for ch in text:
             current += ch
-            if ch in "/, ":
+            if ch in "/,- ":
                 pieces.append(current)
                 current = ""
         if current:
@@ -373,7 +382,7 @@ class PDFService:
 
         designs = json.loads(job_card_data.get('designs_json', '[]'))
         thickness = designs[0].get('thk', 'N/A') if designs else 'N/A'
-        party_job_no = designs[0].get('party_job_no', 'N/A') if designs else 'N/A'
+        party_job_no = SalesOrderService.order_party_job_no(job_card_data, designs) or ''
         
         # Main Parameters Table
         key_font_size = 10
@@ -421,10 +430,10 @@ class PDFService:
 
         # Row 4: a job card can carry several PO numbers, so these values wrap.
         self._draw_wrapped_row(pdf, [
-            (key_width, "PO No:", '', key_font_size, 'LTB'),
-            (value_width, str(job_card_data.get('po_no', 'N/A')), 'B', value_font_size, 'RTB'),
-            (key_width, "Job No:", '', key_font_size, 'LTB'),
-            (value_width, str(party_job_no), 'B', value_font_size, 'RTB'),
+            (key_width, "PO / Project No:", '', key_font_size, 'LTB'),
+            (value_width, self._blank_if_missing(job_card_data.get('po_no')), 'B', value_font_size, 'RTB'),
+            (key_width, "Party Job / Drg No:", '', key_font_size, 'LTB'),
+            (value_width, party_job_no, 'B', value_font_size, 'RTB'),
         ], line_height=6, min_height=8)
         pdf.ln(10)
 
@@ -634,7 +643,7 @@ class PDFService:
         # Updated Column Widths for new layout
         header_height = 7
         job_no_w = 20
-        po_no_w = 25
+        po_no_w = 34  # holds the PO / Project No and, below it, the Party Job / Drg No
         gross_w = 22
         deduction_w = 22
         net_w = 22
@@ -644,7 +653,7 @@ class PDFService:
         remark_w = particulars_w * 0.35
 
         pdf.cell(job_no_w, header_height, "Job No", border=1, fill=True, align='C')
-        pdf.cell(po_no_w, header_height, "P O No", border=1, fill=True, align='C')
+        pdf.cell(po_no_w, header_height, "PO / Drg No", border=1, fill=True, align='C')
         pdf.cell(particulars_w, header_height, "Particulars", border=1, fill=True, align='C')
         pdf.cell(gross_w, header_height, "Gross Wt", border=1, fill=True, align='C')
         pdf.cell(deduction_w, header_height, "Deduction", border=1, fill=True, align='C')
@@ -657,14 +666,25 @@ class PDFService:
         for item in data.get('items', []):
             if not item.get('line_items'): continue
 
+            # PO / Project No, then Party Job / Drg No, wrapped into the PO column one
+            # line per row. A block gets extra blank rows if it has more lines than items.
+            pdf.set_font("Helvetica", 'B', 8)
+            reference_lines = self._wrap_text(pdf, self._blank_if_missing(item.get('po_no')), po_no_w - 2 * pdf.c_margin)
+            reference_lines = [line for line in reference_lines if line]
+            party_job_no = self._blank_if_missing(item.get('party_job_no'))
+            if party_job_no and party_job_no != str(item.get('job_no', '')).strip():
+                reference_lines += self._wrap_text(pdf, f"Drg: {party_job_no}", po_no_w - 2 * pdf.c_margin)
+            line_items = list(item['line_items'])
+            line_items += [None] * (len(reference_lines) - len(line_items))
+
             # Check for page break before starting a new job block
-            num_rows_in_block = len(item['line_items']) + 1
+            num_rows_in_block = len(line_items) + 1
             if pdf.get_y() + (num_rows_in_block * row_height) > (pdf.h - pdf.b_margin - 30):
                 pdf.add_page()
                 # Redraw table header on new page
                 pdf.set_font("Helvetica", 'B', 10)
                 pdf.cell(job_no_w, header_height, "Job No", border=1, fill=True, align='C')
-                pdf.cell(po_no_w, header_height, "P O No", border=1, fill=True, align='C')
+                pdf.cell(po_no_w, header_height, "PO / Drg No", border=1, fill=True, align='C')
                 pdf.cell(particulars_w, header_height, "Particulars", border=1, fill=True, align='C')
                 pdf.cell(gross_w, header_height, "Gross Wt", border=1, fill=True, align='C')
                 pdf.cell(deduction_w, header_height, "Deduction", border=1, fill=True, align='C')
@@ -672,11 +692,20 @@ class PDFService:
                 pdf.set_font("Helvetica", '', 10)
 
             # Draw line item rows
-            for idx, line_item in enumerate(item['line_items']):
+            for idx, line_item in enumerate(line_items):
                 pdf.set_font("Helvetica", 'B' if idx == 0 else '', 10)
                 pdf.cell(job_no_w, row_height, str(item.get('job_no', '')) if idx == 0 else '', border='L', align='C')
-                pdf.cell(po_no_w, row_height, str(item.get('po_no', '')) if idx == 0 else '', border='L', align='C')
-                
+                pdf.set_font("Helvetica", 'B', 8)
+                pdf.cell(po_no_w, row_height, reference_lines[idx] if idx < len(reference_lines) else '', border='L', align='C')
+
+                if line_item is None:
+                    # Filler row: only the PO column has text; keep the column borders.
+                    pdf.cell(particulars_w, row_height, '', border='L')
+                    pdf.cell(gross_w, row_height, '', border='L')
+                    pdf.cell(deduction_w, row_height, '', border='L')
+                    pdf.cell(net_w, row_height, '', border='LR', ln=True)
+                    continue
+
                 pdf.set_font("Helvetica", '', 10)
                 x_before_p = pdf.get_x()
                 
@@ -829,7 +858,7 @@ class PDFService:
             return None
         return ", ".join(f"{t:g}" for t in thicknesses) + " mm"
 
-    def _draw_weight_receipt(self, pdf: FPDF, receipt_data: dict, rate: str = 'N/A', po_date=None, material_type: str = None, jc_thickness: str = None):
+    def _draw_weight_receipt(self, pdf: FPDF, receipt_data: dict, rate: str = 'N/A', po_date=None, material_type: str = None, jc_thickness: str = None, party_job_no: str = None):
         """Draws a single Weight Receipt on the current PDF page.
 
         Args:
@@ -840,6 +869,8 @@ class PDFService:
                 Falls back to receipt_data['Material'] when missing.
             jc_thickness: Formatted thickness from the JC's designs. Used only for
                 legacy receipts whose saved designs JSON predates the thk field.
+            party_job_no: The order's Party Job No. / Drawing No. from the JC.
+                Falls back to the one carried in the receipt's designs.
         """
         pdf.add_page()
         pdf.set_auto_page_break(auto=True, margin=15) # Re-enable auto page break for multi-page documents
@@ -854,7 +885,7 @@ class PDFService:
 
         # Get data
         party_name = receipt_data.get('PartyName', 'N/A')
-        po_no = receipt_data.get('PONumber', 'N/A')
+        po_no = self._blank_if_missing(receipt_data.get('PONumber'))
         receipt_date_obj = receipt_data.get('Date')
         receipt_date = pd.to_datetime(receipt_date_obj, dayfirst=True).strftime('%d/%m/%Y') if pd.notna(receipt_date_obj) else 'N/A'
         # PO Date comes from the JC's order_date; fall back to the receipt date for legacy/missing JCs.
@@ -864,7 +895,9 @@ class PDFService:
         is_rn_series = str(card_no).strip().upper().startswith('RN-')
         
         designs = json.loads(receipt_data.get('DesignDetailsWithWeightsJSON', '[]'))
-        job_no = designs[0].get('party_job_no', 'N/A') if designs else 'N/A'
+        job_no = party_job_no or SalesOrderService.order_party_job_no({}, designs) or ''
+        if job_no == str(card_no).strip():
+            job_no = ''  # Ready Entry receipts carry the card number here, not the party's job no
         thk_display = self._format_thickness(designs) or jc_thickness or 'N/A'
 
         # Line 1: Name
@@ -873,23 +906,30 @@ class PDFService:
         pdf.set_font("Helvetica", '', 12)
         pdf.cell(0, line_height, f": {party_name}", border=1, ln=True)
 
-        # Line 2: PO No and PO Date (several PO numbers wrap instead of overflowing)
+        # Lines 2-3: the party's references, full width so a list of PO numbers
+        # or a long drawing number has room and wraps instead of overflowing.
+        reference_label_w = 45
         self._draw_wrapped_row(pdf, [
-            (20, "PO No", 'B', 12, 'L,B'),
-            (75, f": {po_no}", '', 12, 'B,R'),
-            (25, "PO Date", 'B', 12, 'B'),
-            (0, f": {po_date_display}", '', 12, 'B,R'),
+            (reference_label_w, "PO / Project No", 'B', 12, 'L,B'),
+            (0, f": {po_no}", '', 12, 'B,R'),
         ], line_height=6, min_height=line_height)
-
-        # Line 3: Card No and Job No
         self._draw_wrapped_row(pdf, [
-            (20, "Card No", 'B', 12, 'L,B'),
-            (75, f": {card_no}", '', 12, 'B,R'),
-            (25, "Job No", 'B', 12, 'B'),
+            (reference_label_w, "Party Job / Drg No", 'B', 12, 'L,B'),
             (0, f": {job_no}", '', 12, 'B,R'),
         ], line_height=6, min_height=line_height)
 
-        # Line 4: Rate and Thk
+        # Line 4: Card No and PO Date
+        pdf.set_font("Helvetica", 'B', 12)
+        pdf.cell(20, line_height, "Card No", border='L,B')
+        pdf.set_font("Helvetica", '', 12)
+        pdf.cell(75, line_height, f": {card_no}", border='B,R')
+
+        pdf.set_font("Helvetica", 'B', 12)
+        pdf.cell(25, line_height, "PO Date", border='B')
+        pdf.set_font("Helvetica", '', 12)
+        pdf.cell(0, line_height, f": {po_date_display}", border='B,R', ln=True)
+
+        # Line 5: Rate and Thk
         pdf.set_font("Helvetica", 'B', 12)
         pdf.cell(20, line_height, "Rate", border='L,B')
         pdf.set_font("Helvetica", '', 12)
@@ -1101,6 +1141,7 @@ class PDFService:
         sales_orders = self.sales_order_service.get_sales_orders_for_job_card(include_designs=True)
         sales_order_rates = {so.get('job_card_number'): so.get('rate_per_kg', 'N/A') for so in sales_orders if so.get('job_card_number')}
         sales_order_po_dates = {so.get('job_card_number'): so.get('order_date') for so in sales_orders if so.get('job_card_number')}
+        sales_order_party_job_nos = {}
         # Fallback thickness for receipts saved before thk was stored in the receipt's designs JSON.
         sales_order_thicknesses = {}
         for so in sales_orders:
@@ -1109,7 +1150,9 @@ class PDFService:
             if not jc or not isinstance(designs_json, str):
                 continue
             try:
-                sales_order_thicknesses[jc] = self._format_thickness(json.loads(designs_json))
+                jc_designs = json.loads(designs_json)
+                sales_order_thicknesses[jc] = self._format_thickness(jc_designs)
+                sales_order_party_job_nos[jc] = SalesOrderService.order_party_job_no(so, jc_designs)
             except (ValueError, AttributeError):
                 logger.warning(f"Could not parse designs_json for thickness on JC {jc}")
         # Built once per PDF generation; used as a fallback for legacy receipts whose Material column is missing/N/A.
@@ -1120,5 +1163,6 @@ class PDFService:
             po_date = sales_order_po_dates.get(jc)
             material_type = material_type_map.get(str(jc).strip().lower(), '') if jc else ''
             self._draw_weight_receipt(pdf, receipt_data, rate, po_date=po_date, material_type=material_type,
-                                      jc_thickness=sales_order_thicknesses.get(jc))
+                                      jc_thickness=sales_order_thicknesses.get(jc),
+                                      party_job_no=sales_order_party_job_nos.get(jc))
         return bytes(pdf.output(dest='S'))
