@@ -8,6 +8,7 @@ from src.data_entry.service.sales_order_service import SalesOrderService
 from src.pdf_generator import hole_layout
 from src.pdf_generator import qc_icons
 from src.data_entry.service.weight_receipt_service import WeightReceiptService
+from src.data_entry.models.weight_receipt_models import is_building_core_entry
 from src.quality.fg_qc import checks_for_order_type, is_core_building_job_card, qc_signed_by_line
 from src.shared.utils.logger_config import setup_logger
 from fpdf import FPDF
@@ -963,8 +964,7 @@ class PDFService:
         total_weight = 0
         row_height = 8 # Use a consistent row height
 
-        # Match "Building Core", "Building Core (Manual)", etc.
-        is_core_building = 'Building Core' in str(receipt_data.get('WeightEntryType', ''))
+        is_core_building = is_building_core_entry(receipt_data.get('WeightEntryType'))
         core_receipt_remark = ""
         if is_core_building and designs:
             core_receipt_remark = designs[0].get('remark', '')

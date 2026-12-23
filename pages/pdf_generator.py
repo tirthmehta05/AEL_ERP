@@ -4,6 +4,7 @@ import pandas as pd
 from pages.shared.utils import get_services
 from src.services import AppServices, SalesOrderService
 from src.quality.fg_qc import qc_signed_by_line, qc_status_label
+from src.data_entry.models.weight_receipt_models import is_building_core_entry
 from datetime import datetime, timedelta
 
 # --- Top-level Cached Functions ---
@@ -187,7 +188,9 @@ def render_delivery_challan_tab(services: AppServices):
                     items = []
                     grand_total_weight = 0
                     for _, receipt_row in receipts_df.iterrows():
-                        is_core_building = receipt_row.get('WeightEntryType') == 'Building Core'
+                        # "Building Core (Manual)" too: an exact match treated manual core receipts
+                        # as Loose Strips, whose designs carry no weight, so they were left out.
+                        is_core_building = is_building_core_entry(receipt_row.get('WeightEntryType'))
                         line_items = []
                         receipt_total_weight = 0
 
@@ -304,6 +307,9 @@ def render_delivery_challan_tab(services: AppServices):
                     return challan_data
 
                 challan_data = _prepare_challan_data(selected_receipts)
+                if challan_data is None:
+                    st.error("The selected receipts have no weighed items, so there is nothing to put on a challan.")
+                    return
 
                 with st.spinner("Generating PDF..."):
                     pdf_output = services.pdf.generate_delivery_challan_pdf(challan_data)

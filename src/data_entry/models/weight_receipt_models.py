@@ -3,6 +3,12 @@ from datetime import date
 from typing import List, Dict, Optional, Literal
 from src.quality.fg_qc import FGQCSignOff
 
+def is_building_core_entry(weight_entry_type) -> bool:
+    """True for a Building Core receipt, whether its weight came from the scale
+    ("Building Core") or was typed in ("Building Core (Manual)")."""
+    return 'Building Core' in str(weight_entry_type or '')
+
+
 class WeighedDesignDetail(BaseModel):
     """Model for a single design detail with its actual weight."""
     party_job_no: Optional[str] = None
