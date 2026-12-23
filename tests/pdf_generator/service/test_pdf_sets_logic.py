@@ -285,3 +285,74 @@ def test_weighed_design_detail_keeps_thickness_from_sales_order_design():
     assert WeighedDesignDetail(width=1, length=1, thk="").thk is None
     assert WeighedDesignDetail(width=1, length=1, thk="abc").thk is None
     assert WeighedDesignDetail(width=1, length=1).thk is None
+
+
+def _texts(mock_pdf):
+    return [str(c.args[2]) for c in mock_pdf.cell.call_args_list if len(c.args) > 2]
+
+
+def test_weight_receipt_shows_po_and_party_job_no_from_jc(pdf_service):
+    pdf_service.sales_order_service.get_sales_orders_for_job_card.return_value = [
+        {'job_card_number': 'N-1', 'rate_per_kg': 90, 'order_date': None, 'party_job_no': 'DRG-77',
+         'designs_json': json.dumps([{'width': 100, 'length': 200, 'party_job_no': None}])},
+    ]
+    pdf_service.weight_receipt_service.get_job_card_material_type_map.return_value = {}
+    receipt = {'WeightReceiptNumber': 'WR-1', 'JobCardNumber': 'N-1', 'PONumber': '13529/13530', 'Date': '23/12/2026',
+               'DesignDetailsWithWeightsJSON': json.dumps([{'width': 100, 'length': 200, 'actual_weight': 5}])}
+    mock_pdf = _pdf_mock()
+    with patch('src.pdf_generator.service.pdf_service.FPDF', return_value=mock_pdf):
+        pdf_service.generate_weight_receipt_pdf([receipt])
+    texts = _texts(mock_pdf)
+    assert "PO / Project No" in texts and "Party Job / Drg No" in texts
+    assert ": 13529/13530" in texts and ": DRG-77" in texts
+
+
+def test_weight_receipt_hides_card_number_stored_as_party_job_no(pdf_service):
+    receipt = {'WeightReceiptNumber': 'WR-2', 'JobCardNumber': 'RN-5', 'PONumber': '', 'Date': '23/12/2026',
+               'DesignDetailsWithWeightsJSON': json.dumps([{'width': 1, 'length': 2, 'party_job_no': 'RN-5'}])}
+    mock_pdf = _pdf_mock()
+    pdf_service._draw_weight_receipt(mock_pdf, receipt)
+    assert ": RN-5" in _texts(mock_pdf)          # the Card No row
+    assert _texts(mock_pdf).count(": RN-5") == 1  # but not repeated as the drawing number
+
+
+def test_delivery_challan_lists_drawing_no_under_po_and_adds_rows_for_it(pdf_service):
+    line = {"description": "38 X 205", "remark": "", "weight": 5.0, "deduction": 0, "net_weight": 5.0}
+    data = {
+        "challan_details": {"to_customer": "P", "from_company": {"name": "AEL", "address": "Pune"}},
+        "items": [{"job_no": "N-1", "po_no": "13529/13530/13545/13547/13548", "party_job_no": "4654-0000-00-05",
+                   "line_items": [line], "summary": {"material": "CRNO", "sets": 1, "total_weight": 5,
+                                                     "total_deduction": 0, "net_total_weight": 5}}],
+        "grand_total_weight": 5, "receipts": pd.DataFrame(), "qc_signoffs": [],
+    }
+    mock_pdf = _pdf_mock()
+    mock_pdf.output.return_value = b"%PDF"
+    with patch('src.pdf_generator.service.pdf_service.FPDF', return_value=mock_pdf):
+        pdf_service.generate_delivery_challan_pdf(data)
+    texts = _texts(mock_pdf)
+    assert "PO / Drg No" in texts
+    po_cells = [t for t in texts if t.startswith("135") or t.startswith("Drg")]
+    assert "".join(po_cells[:-1]) == "13529/13530/13545/13547/13548"
+    assert po_cells[-1].startswith("Drg: ")
+    assert len(po_cells) > 1  # wrapped onto extra rows instead of overflowing the column
+
+
+@pytest.mark.parametrize("receipt_po, receipt_drg, expected_po, expected_drg", [
+    ("", None, ": 13554", ": DRG-JC"),          # blank on the receipt: the order's values (receipt 10786 / N-6536 in prod)
+    ("N/A", None, ": 13554", ": DRG-JC"),       # receipts saved 'N/A' when the order had no PO key
+    ("13500", "DRG-OLD", ": 13500", ": DRG-OLD"),  # the receipt's own values win, so a reprint matches the original
+])
+def test_weight_receipt_falls_back_to_order_po_and_drawing(pdf_service, receipt_po, receipt_drg, expected_po, expected_drg):
+    pdf_service.sales_order_service.get_sales_orders_for_job_card.return_value = [
+        {'job_card_number': 'N-9', 'rate_per_kg': 90, 'order_date': None, 'po_no': '13554', 'party_job_no': 'DRG-JC',
+         'designs_json': json.dumps([{'width': 100, 'length': 200}])},
+    ]
+    pdf_service.weight_receipt_service.get_job_card_material_type_map.return_value = {}
+    receipt = {'WeightReceiptNumber': 'WR-9', 'JobCardNumber': 'N-9', 'PONumber': receipt_po, 'Date': '23/12/2026',
+               'DesignDetailsWithWeightsJSON': json.dumps([{'width': 100, 'length': 200, 'actual_weight': 5,
+                                                            'party_job_no': receipt_drg}])}
+    mock_pdf = _pdf_mock()
+    with patch('src.pdf_generator.service.pdf_service.FPDF', return_value=mock_pdf):
+        pdf_service.generate_weight_receipt_pdf([receipt])
+    texts = _texts(mock_pdf)
+    assert expected_po in texts and expected_drg in texts

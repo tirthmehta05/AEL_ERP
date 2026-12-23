@@ -27,7 +27,11 @@ class AssignedCoil(BaseModel):
 class SalesOrderRequest(BaseModel):
     """Request model for creating a new Sales Order for a Job Card."""
     order_date: date
-    po_no: Optional[str] = None
+    po_no: Optional[str] = None  # PO No. or Project Number
+    # Party Job No. or Drawing Number. One per order: entered once in the
+    # header, saved in its own 'Sales Order-JC' column, and copied onto every
+    # design so the flat 'Sales Order' rows and weight receipts carry it too.
+    party_job_no: Optional[str] = None
     party_name: str
     delivery_date: date
     job_card_number: str

@@ -2,8 +2,9 @@ import json
 import streamlit as st
 import pandas as pd
 from pages.shared.utils import get_services
-from src.services import AppServices
+from src.services import AppServices, SalesOrderService
 from src.quality.fg_qc import qc_signed_by_line, qc_status_label
+from src.data_entry.models.weight_receipt_models import is_building_core_entry
 from datetime import datetime, timedelta
 
 # --- Top-level Cached Functions ---
@@ -175,11 +176,21 @@ def render_delivery_challan_tab(services: AppServices):
             if st.button("Generate Delivery Challan", key="generate_delivery_challan_pdf"):
                 
                 # --- Data Transformation Logic ---
+                def _receipt_party_job_no(receipt_row):
+                    """The order's Party Job No. / Drawing No., carried in the receipt's designs."""
+                    try:
+                        designs = json.loads(receipt_row.get('DesignDetailsWithWeightsJSON') or '[]')
+                    except (TypeError, ValueError):
+                        return ''
+                    return SalesOrderService.order_party_job_no({}, designs if isinstance(designs, list) else []) or ''
+
                 def _prepare_challan_data(receipts_df):
                     items = []
                     grand_total_weight = 0
                     for _, receipt_row in receipts_df.iterrows():
-                        is_core_building = receipt_row.get('WeightEntryType') == 'Building Core'
+                        # "Building Core (Manual)" too: an exact match treated manual core receipts
+                        # as Loose Strips, whose designs carry no weight, so they were left out.
+                        is_core_building = is_building_core_entry(receipt_row.get('WeightEntryType'))
                         line_items = []
                         receipt_total_weight = 0
 
@@ -259,6 +270,7 @@ def render_delivery_challan_tab(services: AppServices):
                             items.append({
                                 "job_no": receipt_row.get('JobCardNumber', ''),
                                 "po_no": receipt_row.get('PONumber', ''),
+                                "party_job_no": _receipt_party_job_no(receipt_row),
                                 "line_items": line_items,
                                 "summary": {
                                     "material": receipt_row.get('Material', ''),
@@ -295,6 +307,9 @@ def render_delivery_challan_tab(services: AppServices):
                     return challan_data
 
                 challan_data = _prepare_challan_data(selected_receipts)
+                if challan_data is None:
+                    st.error("The selected receipts have no weighed items, so there is nothing to put on a challan.")
+                    return
 
                 with st.spinner("Generating PDF..."):
                     pdf_output = services.pdf.generate_delivery_challan_pdf(challan_data)
