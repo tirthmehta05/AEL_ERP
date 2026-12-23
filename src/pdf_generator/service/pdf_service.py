@@ -859,7 +859,7 @@ class PDFService:
             return None
         return ", ".join(f"{t:g}" for t in thicknesses) + " mm"
 
-    def _draw_weight_receipt(self, pdf: FPDF, receipt_data: dict, rate: str = 'N/A', po_date=None, material_type: str = None, jc_thickness: str = None, party_job_no: str = None):
+    def _draw_weight_receipt(self, pdf: FPDF, receipt_data: dict, rate: str = 'N/A', po_date=None, material_type: str = None, jc_thickness: str = None, party_job_no: str = None, jc_po_no: str = None):
         """Draws a single Weight Receipt on the current PDF page.
 
         Args:
@@ -870,8 +870,10 @@ class PDFService:
                 Falls back to receipt_data['Material'] when missing.
             jc_thickness: Formatted thickness from the JC's designs. Used only for
                 legacy receipts whose saved designs JSON predates the thk field.
-            party_job_no: The order's Party Job No. / Drawing No. from the JC.
-                Falls back to the one carried in the receipt's designs.
+            party_job_no: The order's Party Job No. / Drawing No. from the JC,
+                used when the receipt's own designs don't carry one.
+            jc_po_no: The order's PO / Project No. from the JC, used when the
+                receipt's own PONumber is blank.
         """
         pdf.add_page()
         pdf.set_auto_page_break(auto=True, margin=15) # Re-enable auto page break for multi-page documents
@@ -886,7 +888,8 @@ class PDFService:
 
         # Get data
         party_name = receipt_data.get('PartyName', 'N/A')
-        po_no = self._blank_if_missing(receipt_data.get('PONumber'))
+        # The receipt's own values first, so a reprint matches what was issued.
+        po_no = self._blank_if_missing(receipt_data.get('PONumber')) or self._blank_if_missing(jc_po_no)
         receipt_date_obj = receipt_data.get('Date')
         receipt_date = pd.to_datetime(receipt_date_obj, dayfirst=True).strftime('%d/%m/%Y') if pd.notna(receipt_date_obj) else 'N/A'
         # PO Date comes from the JC's order_date; fall back to the receipt date for legacy/missing JCs.
@@ -896,7 +899,7 @@ class PDFService:
         is_rn_series = str(card_no).strip().upper().startswith('RN-')
         
         designs = json.loads(receipt_data.get('DesignDetailsWithWeightsJSON', '[]'))
-        job_no = party_job_no or SalesOrderService.order_party_job_no({}, designs) or ''
+        job_no = SalesOrderService.order_party_job_no({}, designs) or self._blank_if_missing(party_job_no)
         if job_no == str(card_no).strip():
             job_no = ''  # Ready Entry receipts carry the card number here, not the party's job no
         thk_display = self._format_thickness(designs) or jc_thickness or 'N/A'
@@ -1141,6 +1144,7 @@ class PDFService:
         sales_orders = self.sales_order_service.get_sales_orders_for_job_card(include_designs=True)
         sales_order_rates = {so.get('job_card_number'): so.get('rate_per_kg', 'N/A') for so in sales_orders if so.get('job_card_number')}
         sales_order_po_dates = {so.get('job_card_number'): so.get('order_date') for so in sales_orders if so.get('job_card_number')}
+        sales_order_po_nos = {so.get('job_card_number'): so.get('po_no') for so in sales_orders if so.get('job_card_number')}
         sales_order_party_job_nos = {}
         # Fallback thickness for receipts saved before thk was stored in the receipt's designs JSON.
         sales_order_thicknesses = {}
@@ -1164,5 +1168,6 @@ class PDFService:
             material_type = material_type_map.get(str(jc).strip().lower(), '') if jc else ''
             self._draw_weight_receipt(pdf, receipt_data, rate, po_date=po_date, material_type=material_type,
                                       jc_thickness=sales_order_thicknesses.get(jc),
-                                      party_job_no=sales_order_party_job_nos.get(jc))
+                                      party_job_no=sales_order_party_job_nos.get(jc),
+                                      jc_po_no=sales_order_po_nos.get(jc))
         return bytes(pdf.output(dest='S'))

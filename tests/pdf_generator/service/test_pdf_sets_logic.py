@@ -335,3 +335,24 @@ def test_delivery_challan_lists_drawing_no_under_po_and_adds_rows_for_it(pdf_ser
     assert "".join(po_cells[:-1]) == "13529/13530/13545/13547/13548"
     assert po_cells[-1].startswith("Drg: ")
     assert len(po_cells) > 1  # wrapped onto extra rows instead of overflowing the column
+
+
+@pytest.mark.parametrize("receipt_po, receipt_drg, expected_po, expected_drg", [
+    ("", None, ": 13554", ": DRG-JC"),          # blank on the receipt: the order's values (receipt 10786 / N-6536 in prod)
+    ("N/A", None, ": 13554", ": DRG-JC"),       # receipts saved 'N/A' when the order had no PO key
+    ("13500", "DRG-OLD", ": 13500", ": DRG-OLD"),  # the receipt's own values win, so a reprint matches the original
+])
+def test_weight_receipt_falls_back_to_order_po_and_drawing(pdf_service, receipt_po, receipt_drg, expected_po, expected_drg):
+    pdf_service.sales_order_service.get_sales_orders_for_job_card.return_value = [
+        {'job_card_number': 'N-9', 'rate_per_kg': 90, 'order_date': None, 'po_no': '13554', 'party_job_no': 'DRG-JC',
+         'designs_json': json.dumps([{'width': 100, 'length': 200}])},
+    ]
+    pdf_service.weight_receipt_service.get_job_card_material_type_map.return_value = {}
+    receipt = {'WeightReceiptNumber': 'WR-9', 'JobCardNumber': 'N-9', 'PONumber': receipt_po, 'Date': '23/12/2026',
+               'DesignDetailsWithWeightsJSON': json.dumps([{'width': 100, 'length': 200, 'actual_weight': 5,
+                                                            'party_job_no': receipt_drg}])}
+    mock_pdf = _pdf_mock()
+    with patch('src.pdf_generator.service.pdf_service.FPDF', return_value=mock_pdf):
+        pdf_service.generate_weight_receipt_pdf([receipt])
+    texts = _texts(mock_pdf)
+    assert expected_po in texts and expected_drg in texts
